@@ -54,7 +54,7 @@ import {
   persistConsent,
   readConsent,
 } from "../src/consent.ts";
-import { assertSafeComponent, dailyFile, localDateStr, resolvePaths, yesterdayStr } from "../src/paths.ts";
+import { assertSafeComponent, dailyFile, localDateStr, resolvePaths } from "../src/paths.ts";
 import { ftsAvailable } from "../src/fts.ts";
 import { searchMemory } from "../src/search.ts";
 import { assertNoSecrets, scanForSecrets } from "../src/secrets.ts";
@@ -507,8 +507,11 @@ export default function memoryExtension(pi: ExtensionAPI) {
     return buildInjectBlock({
       globalMemory: readFileSafe(p.globalMemory),
       projectMemory: projectTrusted ? readFileSafe(p.projectMemory) : null,
-      today: readFileSafe(dailyFile(p.dailyDir, localDateStr())),
-      yesterday: readFileSafe(dailyFile(p.dailyDir, yesterdayStr())),
+      // The daily logs of every project share one file: their first lines are mostly someone else's work. They stay searchable.
+      today: null,
+      yesterday: null,
+      globalPath: p.globalMemory,
+      projectPath: p.projectMemory,
       dailyDates: listDailyFiles(p).map((f) => f.replace(/\.md$/, "")),
       lessons: lessonsBlock(lessons),
       // Notes are the part that earns its tokens only once the conversation

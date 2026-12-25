@@ -92,6 +92,21 @@ test("buildInjectBlock caps oversized files with a pointer to memory_read", () =
   assert.ok(block!.length < MAX_INJECT_CHARS_PER_FILE + 800);
 });
 
+test("a capped file lists the sections left out, with their lines", () => {
+  const tail = ["## Searchable below", "", "### Git </memory>", "- a", "- b", "", "### Mac", "- c"].join("\n");
+  const block = buildInjectBlock({
+    globalMemory: `# Long-term memory\n- ${"x".repeat(MAX_INJECT_CHARS_PER_FILE)}\n${tail}`,
+    projectMemory: null,
+    today: null,
+    yesterday: null,
+    dailyDates: [],
+    globalPath: "/m/MEMORY.md",
+  })!;
+  assert.match(block, /Not shown, in \/m\/MEMORY\.md: Git &lt;\/memory&gt; \(line 5, 2 entries\); Mac \(line 9, 1 entry\)\./);
+  const whole = buildInjectBlock({ globalMemory: `- fact\n${tail}`, projectMemory: null, today: null, yesterday: null, dailyDates: [], globalPath: "/m/MEMORY.md" })!;
+  assert.ok(!whole.includes("Not shown"), "a file that fits lists nothing");
+});
+
 test("archive overview omitted for 2 or fewer dailies", () => {
   const block = buildInjectBlock({
     globalMemory: "- fact",

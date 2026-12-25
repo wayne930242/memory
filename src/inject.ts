@@ -16,6 +16,9 @@ export interface InjectInput {
   today: string | null;
   yesterday: string | null;
   dailyDates: string[];
+  /** Where the two files are, so a capped one can say on which line each section it leaves out starts. */
+  globalPath?: string;
+  projectPath?: string;
   /** Recalled lessons block (v0.5), already rendered. */
   lessons?: string | null;
   /**
@@ -26,9 +29,24 @@ export interface InjectInput {
   notes?: string | null;
 }
 
-function cap(text: string, max: number): string {
+function cap(text: string, max: number, path?: string): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n… (truncated — read the full file with memory_read)`;
+  const left = path ? leftOut(text, max) : [];
+  const index = left.length ? `\nNot shown, in ${path}: ${left.join("; ")}. Search them with memory_search, or read from that line.` : "";
+  return `${text.slice(0, max)}\n… (truncated — read the full file with memory_read)${index}`;
+}
+
+/** The sections that start past `max` and hold entries, each with its line and its number of entries. */
+function leftOut(text: string, max: number): string[] {
+  const found: { title: string; line: number; entries: number }[] = [];
+  let at = 0, open = false;
+  text.split("\n").forEach((row, i) => {
+    const title = /^#{1,6}\s+(.+)$/.exec(row)?.[1];
+    if (title && (open = at >= max)) found.push({ title: title.trim(), line: i + 1, entries: 0 });
+    else if (open && /^[-*] /.test(row)) found.at(-1)!.entries++;
+    at += row.length + 1;
+  });
+  return found.filter((s) => s.entries).map((s) => `${s.title} (line ${s.line}, ${s.entries} ${s.entries === 1 ? "entry" : "entries"})`);
 }
 
 /**
@@ -69,10 +87,10 @@ export function buildInjectBlock(input: InjectInput): string | null {
   const sections: string[] = [];
 
   if (input.globalMemory?.trim()) {
-    sections.push(`## Long-term memory (global)\n${neutralizeBlockTags(cap(input.globalMemory.trim(), MAX_INJECT_CHARS_PER_FILE))}`);
+    sections.push(`## Long-term memory (global)\n${neutralizeBlockTags(cap(input.globalMemory.trimEnd(), MAX_INJECT_CHARS_PER_FILE, input.globalPath))}`);
   }
   if (input.projectMemory?.trim()) {
-    sections.push(`## Project memory\n${neutralizeBlockTags(cap(input.projectMemory.trim(), MAX_INJECT_CHARS_PER_FILE))}`);
+    sections.push(`## Project memory\n${neutralizeBlockTags(cap(input.projectMemory.trimEnd(), MAX_INJECT_CHARS_PER_FILE, input.projectPath))}`);
   }
   if (input.today?.trim()) {
     sections.push(`## Today's log\n${neutralizeBlockTags(cap(input.today.trim(), MAX_DAILY_INJECT_CHARS))}`);
