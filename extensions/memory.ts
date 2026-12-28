@@ -590,7 +590,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
   function enable(names: string[], opening = false) {
     const all: { name: string; exposure?: string; reachesTools?: unknown }[] = pi.getAllTools?.() ?? [];
     const available = all.filter(t => rare.includes(t.name) && t.exposure === "deferred");
-    if (!available.length) return;
+    if (!available.length) return [];
     const active = pi.getActiveTools();
     const next = new Set(active);
     if (opening) {
@@ -599,22 +599,55 @@ export default function memoryExtension(pi: ExtensionAPI) {
     }
     for (const tool of available) if (names.includes(tool.name)) next.add(tool.name);
     if (next.size !== active.length) pi.setActiveTools([...next]);
+    return [...next].filter(name => !active.includes(name));
   }
   function skillTools(skill?: string) {
     if (skill === "memory") return ["memory_forget", "memory_restore"];
     return skill === "maintaining-pi-setup" ? ["memory_forget"] : [];
   }
+  const declared = "pi-herdr-agents:declared-skills";
+  function blockTools(content: unknown) {
+    const text = Array.isArray(content) ? content.map(c => c.type === "text" ? c.text : "").join("\n") : content;
+    return typeof text === "string" ? [...text.matchAll(/<skill name="([^"]+)"/g)].flatMap(m => skillTools(m[1])) : [];
+  }
+  // The injector consumes this variable before its message reaches message_end.
+  let injecting = process.env.PI_SUBAGENT_SKILLS;
   pi.on("before_agent_start", (event, ctx) => {
-    const wanted = skillTools(/^<skill name="([^"]+)"/.exec(event.prompt ?? "")?.[1]);
-    if (!pi.getActiveTools?.().includes("memory_read") && ctx.sessionManager.buildContextEntries().some(entry =>
+    const custom = (event as { message?: { customType?: string; content?: unknown } }).message;
+    const wanted = custom?.customType === declared ? blockTools(custom.content) : skillTools(/^<skill name="([^"]+)"/.exec(event.prompt ?? "")?.[1]);
+    if (injecting) {
+      for (const skill of event.systemPromptOptions?.skills ?? []) {
+        if (injecting.includes(`"${skill.name}"`)) wanted.push(...skillTools(skill.name));
+      }
+      injecting = undefined;
+    }
+    const entries = ctx.sessionManager.buildContextEntries();
+    if (!pi.getActiveTools?.().includes("memory_read") && entries.some(entry =>
       entry.type === "custom_message" && entry.customType === MEMORY_CONTEXT_TYPE && typeof entry.content === "string" && entry.content.includes(TRUNCATED))) {
       wanted.push("memory_read");
     }
+    for (let i = entries.length - 1; i >= 0; --i) {
+      const entry = entries[i]!;
+      if (entry.type === "message" && entry.message.role === "assistant") break;
+      if (entry.type === "custom_message" && entry.customType === declared) wanted.push(...blockTools(entry.content));
+    }
     enable(wanted, true);
   });
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "user" && !(message.role === "custom" && message.customType === declared)) return;
+    const wanted = blockTools(message.content);
+    if (!wanted.length) return;
+    const loaded = enable(wanted);
+    if (!loaded.length) return;
+    const text = loaded.map(name => `\n${name} is loaded; callable from your next model call, do not search.`).join("");
+    const content = typeof message.content === "string" ? message.content + text : [...message.content, { type: "text" as const, text }];
+    return { message: { ...message, content } };
+  });
   pi.on("tool_result", e => {
-    if (e.isError || e.toolName !== "read") return;
-    const skill = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/.exec(String(e.input?.path))?.[1];
+    if (e.isError || (e.toolName !== "read" && e.toolName !== "bash")) return;
+    const path = e.toolName === "read" ? e.input?.path :
+      /^\s*(?:cd\s+\S+\s*&&\s*)?cat\s+['"]?([^\s'";|&*?$]+\/SKILL\.md)['"]?\s*$/.exec(String(e.input?.command))?.[1];
+    const skill = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/.exec(String(path))?.[1];
     const wanted = skillTools(skill).filter(name => e.content.some(c => c.type === "text" && c.text.includes(name)));
     if (wanted.length) enable(wanted);
   });
