@@ -43,7 +43,7 @@ import {
   consolidationPreview,
   parseConsolidation,
 } from "../src/consolidate.ts";
-import { buildInjectBlock, isInjectedInContext } from "../src/inject.ts";
+import { buildInjectBlock, isInjectedInContext, TRUNCATED } from "../src/inject.ts";
 import { runModelCall } from "../src/model-call.ts";
 import { withUiLock } from "../src/ui-lock.ts";
 import {
@@ -584,22 +584,50 @@ export default function memoryExtension(pi: ExtensionAPI) {
 
   // ── Tools ────────────────────────────────────────────────────────────
 
+  // The minimum supported pi predates exposure. It ignores the extra key and selects all five tools.
+  const deferred = { exposure: "deferred" as const };
+  const rare = ["memory_read", "memory_forget", "memory_restore"];
+  function enable(names: string[], opening = false) {
+    const all: { name: string; exposure?: string; reachesTools?: unknown }[] = pi.getAllTools?.() ?? [];
+    const available = all.filter(t => rare.includes(t.name) && t.exposure === "deferred");
+    if (!available.length) return;
+    const active = pi.getActiveTools();
+    const next = new Set(active);
+    if (opening) {
+      if (all.some(t => t.name === "tool_search" && t.reachesTools && t.exposure !== "hidden")) next.add("tool_search");
+      else for (const tool of available) next.add(tool.name);
+    }
+    for (const tool of available) if (names.includes(tool.name)) next.add(tool.name);
+    if (next.size !== active.length) pi.setActiveTools([...next]);
+  }
+  function skillTools(skill?: string) {
+    if (skill === "memory") return ["memory_forget", "memory_restore"];
+    return skill === "maintaining-pi-setup" ? ["memory_forget"] : [];
+  }
+  pi.on("before_agent_start", (event, ctx) => {
+    const wanted = skillTools(/^<skill name="([^"]+)"/.exec(event.prompt ?? "")?.[1]);
+    if (!pi.getActiveTools?.().includes("memory_read") && ctx.sessionManager.buildContextEntries().some(entry =>
+      entry.type === "custom_message" && entry.customType === MEMORY_CONTEXT_TYPE && typeof entry.content === "string" && entry.content.includes(TRUNCATED))) {
+      wanted.push("memory_read");
+    }
+    enable(wanted, true);
+  });
+  pi.on("tool_result", e => {
+    if (e.isError || e.toolName !== "read") return;
+    const skill = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/.exec(String(e.input?.path))?.[1];
+    const wanted = skillTools(skill).filter(name => e.content.some(c => c.type === "text" && c.text.includes(name)));
+    if (wanted.length) enable(wanted);
+  });
+
   pi.registerTool({
     name: "memory_write",
     label: "Memory write",
     promptSnippet: "Save one durable fact, project convention, or dated log entry",
-    promptGuidelines: [
-      "Use memory_write when the user asks you to remember something, or corrects you in a way that should still be true next session; a correction you do not save is one you will repeat.",
-    ],
+    promptGuidelines: ["Use memory_write when asked to remember a fact or given a lasting correction."],
     description:
-      "Save one durable memory entry. scope=global for cross-project facts and preferences, " +
-      "scope=project for facts about this repository, scope=daily for a dated activity log entry. " +
-      "Save when the user asks you to remember something or corrects you in a way that should stick. " +
-      "Set category when the entry is a lesson: failure (something tried that did not work, with the " +
-      "error), correction (something the user told you not to repeat), tool-quirk (non-obvious tool " +
-      "behaviour), insight, preference, or convention. Categorised failures and corrections are " +
-      "recalled at the start of later sessions, so a mistake costs its explanation once. " +
-      "Never save credentials — writes are secret-scanned and rejected.",
+      "Save one entry: global for cross-project facts, project for this repo, daily for a dated log. " +
+      "Categorize lessons: failure (attempt and error) and correction (what not to repeat) recur at startup. " +
+      "Use tool-quirk for surprising behavior. Never save credentials; writes are scanned.",
     parameters: Type.Object({
       scope: StringEnum(["global", "project", "daily"] as const),
       text: Type.String({ description: "One concise entry (a sentence or two); one line — newlines are joined" }),
@@ -630,6 +658,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    ...deferred,
     name: "memory_read",
     label: "Memory read",
     promptSnippet: "Read a memory file, or list the daily logs",
@@ -700,27 +729,29 @@ export default function memoryExtension(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    ...deferred,
     name: "memory_forget",
     label: "Memory forget",
     promptSnippet: "Delete matching memory entries, keeping a recovery record",
     description:
       "Delete memory entries whose text contains the pattern (case-insensitive), across all memory " +
-      "files. A recovery record is written first; report the recoveryId to the user so the deletion " +
-      "can be undone with memory_restore.",
+      "files only at the user's request. A recovery record is written first; report the recoveryId to the user.",
     parameters: Type.Object({
       pattern: Type.String({ description: "Substring identifying the entries to delete" }),
     }),
     async execute(_id, params: { pattern: string }, _signal, _onUpdate, ctx) {
       const result = forget(requirePaths(ctx as ExtensionContext), params.pattern);
+      if (result.removed) enable(["memory_restore"]);
       const text =
         result.removed === 0
           ? "No matching entries."
-          : `Removed ${result.removed} entr${result.removed > 1 ? "ies" : "y"} from ${result.files.length} file(s). Recovery id: ${result.recoveryId}`;
+          : `Removed ${result.removed} entr${result.removed > 1 ? "ies" : "y"} from ${result.files.length} file(s). Recovery id: ${result.recoveryId}. Undo with memory_restore {recoveryId}.`;
       return { content: [{ type: "text", text }], details: result };
     },
   });
 
   pi.registerTool({
+    ...deferred,
     name: "memory_restore",
     label: "Memory restore",
     promptSnippet: "Undo a memory_forget by its recovery id",

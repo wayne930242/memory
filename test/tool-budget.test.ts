@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import memoryExtension from "../extensions/memory.ts";
+
+interface Definition {
+  name: string;
+  description: string;
+  parameters: unknown;
+  exposure?: string;
+  promptGuidelines?: string[];
+}
+
+function host(search = true) {
+  const tools: Definition[] = [];
+  const hooks: Record<string, (event: unknown, ctx?: unknown) => void> = {};
+  let active: string[] = [];
+  memoryExtension({
+    registerTool(tool: Definition) { tools.push(tool); if (!tool.exposure) active.push(tool.name); },
+    registerCommand() {}, on(name: string, fn: (event: unknown) => void) { hooks[name] = fn; },
+    getAllTools: () => search ? [...tools, { name: "tool_search", reachesTools: () => "all" }] : tools,
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; },
+  } as never);
+  const start = (prompt = "", entries: object[] = []) => hooks.before_agent_start?.({ prompt }, { sessionManager: { buildContextEntries: () => entries } });
+  return { tools, start, hooks, active: () => active };
+}
+
+test("only write and search contribute to opening size; no loader preserves all five tools", () => {
+  const h = host();
+  h.start("memory_restore and memory_read are mentioned");
+  const direct = h.tools.filter(t => h.active().includes(t.name));
+  const size = direct.reduce((sum, { name: n, description: d, parameters: p, promptGuidelines = [] }) => sum + JSON.stringify({ n, d, p }).length + promptGuidelines.join("\n").length, 0);
+  assert.ok(size <= 1063, String(size));
+  assert.deepEqual(h.active(), ["memory_write", "memory_search", "tool_search"]);
+  const old = host(false);
+  old.start();
+  assert.equal(old.active().length, 5);
+});
+
+test("the truncation notice brings read, the memory skill brings deletion and undo, and selections stick", () => {
+  const h = host();
+  h.start("", [{ type: "custom_message", customType: "memory-context", content: "… (truncated — read the full file with memory_read)" }]);
+  assert.ok(h.active().includes("memory_read"));
+  assert.ok(!h.active().includes("memory_forget"));
+  h.hooks.tool_result!({ toolName: "read", input: { path: "/skills/memory/SKILL.md" }, content: [{ type: "text", text: "memory_forget / memory_restore" }] });
+  h.start();
+  assert.equal(new Set(h.active()).size, 6);
+  const slash = host();
+  slash.start('<skill name="maintaining-pi-setup" location="/x">');
+  assert.ok(slash.active().includes("memory_forget"));
+});

@@ -29,11 +29,13 @@ export interface InjectInput {
   notes?: string | null;
 }
 
+export const TRUNCATED = "… (truncated — read the full file with memory_read)";
+
 function cap(text: string, max: number, path?: string): string {
   if (text.length <= max) return text;
   const left = path ? leftOut(text, max) : [];
   const index = left.length ? `\nNot shown, in ${path}: ${left.join("; ")}. Search them with memory_search, or read from that line.` : "";
-  return `${text.slice(0, max)}\n… (truncated — read the full file with memory_read)${index}`;
+  return `${text.slice(0, max)}\n${TRUNCATED}${index}`;
 }
 
 /** The sections that start past `max` and hold entries, each with its line and its number of entries. */
