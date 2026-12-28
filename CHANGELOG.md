@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- `memory_write` and `memory_search` stay available at startup.
+  With `tool_search`, pi loads `memory_read`, `memory_forget` and `memory_restore` on request.
+  A truncated file brings `memory_read` with its list of omitted sections, and the `memory` skill loads both deletion and recovery tools.
+
 ## [0.14.1] - 2026-11-03
 
 - Compatible with pi 1.5.0: the `memory_write` / `memory_forget` enum parameters
